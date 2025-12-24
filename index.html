@@ -1,0 +1,355 @@
+import React, { useState, useEffect, useRef } from 'react';
+import { initializeApp } from 'firebase/app';
+import { 
+  getFirestore, 
+  collection, 
+  addDoc, 
+  query, 
+  onSnapshot, 
+  getDocs,
+  where,
+  serverTimestamp 
+} from 'firebase/firestore';
+import { 
+  getAuth, 
+  signInAnonymously, 
+  signInWithCustomToken, 
+  onAuthStateChanged 
+} from 'firebase/auth';
+import { 
+  Send, 
+  User, 
+  MessageSquare, 
+  Hash,
+  LogOut,
+  ChevronRight,
+  Plus,
+  ArrowLeft,
+  Users,
+  Key,
+  Copy,
+  Check
+} from 'lucide-react';
+
+/**
+ * NOTE FOR HOSTING ON GITHUB:
+ * When moving this code to GitHub Pages, replace the placeholders below 
+ * with your actual Firebase project credentials from the Firebase Console.
+ */
+const firebaseConfig = typeof __firebase_config !== 'undefined' 
+  ? JSON.parse(__firebase_config) 
+  : {
+      apiKey: "",
+      authDomain: "YOUR_PROJECT.firebaseapp.com",
+      projectId: "YOUR_PROJECT_ID",
+      storageBucket: "YOUR_PROJECT.appspot.com",
+      messagingSenderId: "YOUR_SENDER_ID",
+      appId: "YOUR_APP_ID"
+    };
+
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-chat-app';
+
+export default function App() {
+  const [user, setUser] = useState(null);
+  const [messages, setMessages] = useState([]);
+  const [rooms, setRooms] = useState([]);
+  const [newMessage, setNewMessage] = useState('');
+  const [username, setUsername] = useState('');
+  const [activeRoom, setActiveRoom] = useState(null); 
+  const [isJoined, setIsJoined] = useState(false);
+  const [showCreateModal, setShowCreateModal] = useState(false);
+  const [showJoinModal, setShowJoinModal] = useState(false);
+  const [newRoomName, setNewRoomName] = useState('');
+  const [joinCode, setJoinCode] = useState('');
+  const [copied, setCopied] = useState(false);
+  const [error, setError] = useState('');
+  
+  const messagesEndRef = useRef(null);
+
+  const generateCode = () => Math.random().toString(36).substring(2, 8).toUpperCase();
+
+  useEffect(() => {
+    const initAuth = async () => {
+      try {
+        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+          await signInWithCustomToken(auth, __initial_auth_token);
+        } else {
+          await signInAnonymously(auth);
+        }
+      } catch (error) {
+        console.error("Auth error:", error);
+      }
+    };
+    initAuth();
+    const unsubscribe = onAuthStateChanged(auth, (currentUser) => setUser(currentUser));
+    return () => unsubscribe();
+  }, []);
+
+  useEffect(() => {
+    if (!user || !isJoined) return;
+    const roomsRef = collection(db, 'artifacts', appId, 'public', 'data', 'rooms');
+    const unsubscribe = onSnapshot(roomsRef, (snapshot) => {
+      const roomList = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+      setRooms(roomList);
+    });
+    return () => unsubscribe();
+  }, [user, isJoined]);
+
+  useEffect(() => {
+    if (!user || !isJoined || !activeRoom) return;
+    const messagesRef = collection(db, 'artifacts', appId, 'public', 'data', 'rooms', activeRoom.id, 'messages');
+    const unsubscribe = onSnapshot(query(messagesRef), (snapshot) => {
+      const msgList = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+      setMessages(msgList.sort((a, b) => (a.createdAt?.seconds || 0) - (b.createdAt?.seconds || 0)));
+    });
+    return () => unsubscribe();
+  }, [user, isJoined, activeRoom]);
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages]);
+
+  const createRoom = async (e) => {
+    e.preventDefault();
+    if (!newRoomName.trim()) return;
+    const code = generateCode();
+    try {
+      const roomsRef = collection(db, 'artifacts', appId, 'public', 'data', 'rooms');
+      const docRef = await addDoc(roomsRef, {
+        name: newRoomName.trim(),
+        code: code,
+        createdBy: user.uid,
+        createdAt: serverTimestamp()
+      });
+      setActiveRoom({ id: docRef.id, name: newRoomName.trim(), code: code });
+      setNewRoomName('');
+      setShowCreateModal(false);
+    } catch (err) { console.error(err); }
+  };
+
+  const handleJoinByCode = async (e) => {
+    e.preventDefault();
+    setError('');
+    const code = joinCode.trim().toUpperCase();
+    if (!code) return;
+
+    try {
+      const roomsRef = collection(db, 'artifacts', appId, 'public', 'data', 'rooms');
+      const snapshot = await getDocs(roomsRef);
+      const roomDoc = snapshot.docs.find(doc => doc.data().code === code);
+
+      if (roomDoc) {
+        setActiveRoom({ id: roomDoc.id, ...roomDoc.data() });
+        setShowJoinModal(false);
+        setJoinCode('');
+      } else {
+        setError('Invalid room code. Please try again.');
+      }
+    } catch (err) {
+      setError('Error joining room.');
+    }
+  };
+
+  const copyToClipboard = (text) => {
+    const el = document.createElement('textarea');
+    el.value = text;
+    document.body.appendChild(el);
+    el.select();
+    document.execCommand('copy');
+    document.body.removeChild(el);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  const sendMessage = async (e) => {
+    e.preventDefault();
+    if (!newMessage.trim() || !user || !activeRoom) return;
+    try {
+      const messagesRef = collection(db, 'artifacts', appId, 'public', 'data', 'rooms', activeRoom.id, 'messages');
+      await addDoc(messagesRef, {
+        text: newMessage,
+        senderId: user.uid,
+        senderName: username,
+        createdAt: serverTimestamp()
+      });
+      setNewMessage('');
+    } catch (err) { console.error(err); }
+  };
+
+  if (!isJoined) {
+    return (
+      <div className="min-h-screen bg-neutral-950 text-neutral-100 flex items-center justify-center p-4">
+        <div className="bg-neutral-900 p-8 rounded-2xl shadow-2xl w-full max-w-md border border-neutral-800">
+          <div className="flex justify-center mb-6">
+            <div className="bg-indigo-600 p-4 rounded-full shadow-lg shadow-indigo-500/20">
+              <MessageSquare className="w-10 h-10 text-white" />
+            </div>
+          </div>
+          <h1 className="text-2xl font-bold text-center mb-6">Dark Chat</h1>
+          <form onSubmit={(e) => { e.preventDefault(); if (username.trim()) setIsJoined(true); }} className="space-y-4">
+            <div className="relative">
+              <User className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-neutral-500" />
+              <input 
+                type="text" 
+                value={username} 
+                onChange={(e) => setUsername(e.target.value)} 
+                className="w-full pl-10 pr-4 py-3 rounded-xl bg-neutral-800 border border-neutral-700 outline-none focus:ring-2 focus:ring-indigo-500 text-white placeholder:text-neutral-500" 
+                placeholder="Choose a username..." 
+                required 
+              />
+            </div>
+            <button type="submit" className="w-full bg-indigo-600 text-white font-semibold py-3 rounded-xl hover:bg-indigo-700 transition-all shadow-lg shadow-indigo-600/20">
+              Enter Chat
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex h-screen bg-neutral-950 text-neutral-100 overflow-hidden font-sans">
+      {/* Sidebar */}
+      <aside className={`fixed inset-y-0 left-0 z-20 w-72 bg-neutral-900 border-r border-neutral-800 transform transition-transform md:relative md:translate-x-0 ${activeRoom ? '-translate-x-full md:translate-x-0' : 'translate-x-0'}`}>
+        <div className="p-4 border-b border-neutral-800 flex items-center justify-between bg-neutral-900/50 backdrop-blur-md sticky top-0">
+          <h2 className="font-bold">Channels</h2>
+          <div className="flex gap-1">
+            <button onClick={() => setShowJoinModal(true)} title="Join with Code" className="p-2 hover:bg-neutral-800 rounded-lg text-neutral-400 transition-colors"><Key className="w-4 h-4" /></button>
+            <button onClick={() => setShowCreateModal(true)} title="Create Room" className="p-2 hover:bg-neutral-800 rounded-lg text-indigo-400 transition-colors"><Plus className="w-4 h-4" /></button>
+          </div>
+        </div>
+        <div className="overflow-y-auto h-[calc(100%-120px)] p-2 space-y-1">
+          {rooms.map(room => (
+            <button key={room.id} onClick={() => setActiveRoom(room)} className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl transition-all ${activeRoom?.id === room.id ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/20' : 'text-neutral-400 hover:bg-neutral-800 hover:text-neutral-100'}`}>
+              <Hash className={`w-4 h-4 ${activeRoom?.id === room.id ? 'text-white' : 'text-neutral-600'}`} />
+              <span className="truncate flex-1 text-left text-sm font-medium">{room.name}</span>
+            </button>
+          ))}
+        </div>
+        <div className="absolute bottom-0 w-full p-4 border-t border-neutral-800 bg-neutral-900">
+           <div className="flex items-center gap-3">
+             <div className="w-9 h-9 rounded-full bg-indigo-600 flex items-center justify-center text-white font-bold text-sm shadow-inner">{username[0]?.toUpperCase()}</div>
+             <p className="text-sm font-semibold truncate flex-1">{username}</p>
+             <button onClick={() => setIsJoined(false)} className="text-neutral-500 hover:text-red-400 transition-colors p-1"><LogOut className="w-4 h-4" /></button>
+           </div>
+        </div>
+      </aside>
+
+      {/* Main Chat Area */}
+      <main className="flex-1 flex flex-col min-w-0 bg-neutral-950">
+        {activeRoom ? (
+          <>
+            <header className="h-16 px-6 border-b border-neutral-800 flex items-center justify-between bg-neutral-900/50 backdrop-blur-md">
+              <div className="flex items-center gap-3 overflow-hidden">
+                <button onClick={() => setActiveRoom(null)} className="md:hidden p-2 -ml-2 text-neutral-400"><ArrowLeft className="w-5 h-5" /></button>
+                <Hash className="w-5 h-5 text-indigo-500 shrink-0" />
+                <h2 className="font-bold truncate">{activeRoom.name}</h2>
+              </div>
+              <div className="flex items-center gap-3 bg-neutral-800 px-3 py-1.5 rounded-lg border border-neutral-700">
+                <code className="text-sm font-mono font-bold text-indigo-400">{activeRoom.code}</code>
+                <button onClick={() => copyToClipboard(activeRoom.code)} className="p-1 hover:text-white transition-colors">
+                  {copied ? <Check className="w-4 h-4 text-green-500" /> : <Copy className="w-4 h-4 text-neutral-400" />}
+                </button>
+              </div>
+            </header>
+
+            <div className="flex-1 overflow-y-auto p-4 space-y-6">
+              {messages.map((msg) => {
+                const isMe = msg.senderId === user?.uid;
+                return (
+                  <div key={msg.id} className={`flex ${isMe ? 'justify-end' : 'justify-start'}`}>
+                    <div className={`flex flex-col ${isMe ? 'items-end' : 'items-start'} max-w-[85%] md:max-w-[70%]`}>
+                      {/* Username always visible */}
+                      <span className={`text-[11px] font-bold mb-1 px-1 ${isMe ? 'text-indigo-400' : 'text-neutral-500'}`}>
+                        {msg.senderName} {isMe && '(You)'}
+                      </span>
+                      <div className={`px-4 py-2.5 rounded-2xl text-sm leading-relaxed shadow-sm ${isMe ? 'bg-indigo-600 text-white rounded-tr-none' : 'bg-neutral-800 text-neutral-100 border border-neutral-700 rounded-tl-none'}`}>
+                        {msg.text}
+                      </div>
+                      <span className="text-[9px] mt-1 text-neutral-600 font-medium">
+                        {msg.createdAt ? new Date(msg.createdAt.seconds * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Sending...'}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+              <div ref={messagesEndRef} />
+            </div>
+
+            <div className="p-4 bg-neutral-900 border-t border-neutral-800">
+              <form onSubmit={sendMessage} className="flex gap-2 max-w-5xl mx-auto">
+                <input 
+                  type="text" 
+                  value={newMessage} 
+                  onChange={(e) => setNewMessage(e.target.value)} 
+                  placeholder={`Message #${activeRoom.name}`} 
+                  className="flex-1 bg-neutral-800 border border-neutral-700 rounded-xl px-4 py-3 text-sm outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-neutral-700 transition-all text-white placeholder:text-neutral-500" 
+                />
+                <button type="submit" disabled={!newMessage.trim()} className="bg-indigo-600 hover:bg-indigo-700 disabled:bg-neutral-800 disabled:text-neutral-600 text-white p-3 rounded-xl transition-all shadow-lg shadow-indigo-600/10">
+                  <Send className="w-5 h-5" />
+                </button>
+              </form>
+            </div>
+          </>
+        ) : (
+          <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-neutral-500">
+            <div className="bg-neutral-900 p-8 rounded-full mb-6 border border-neutral-800">
+              <MessageSquare className="w-12 h-12 text-indigo-500 opacity-50" />
+            </div>
+            <h3 className="text-xl font-bold text-neutral-200 mb-2">Welcome Back</h3>
+            <p className="max-w-xs text-sm leading-relaxed">Choose a channel on the left or enter a room code to start your session.</p>
+            <div className="flex gap-3 mt-8">
+              <button onClick={() => setShowJoinModal(true)} className="px-5 py-2.5 rounded-xl border border-neutral-800 bg-neutral-900 font-semibold text-neutral-300 hover:bg-neutral-800 hover:text-white transition-all">Join Room</button>
+              <button onClick={() => setShowCreateModal(true)} className="px-5 py-2.5 rounded-xl bg-indigo-600 text-white font-semibold hover:bg-indigo-700 transition-all shadow-lg shadow-indigo-600/20">Create Room</button>
+            </div>
+          </div>
+        )}
+      </main>
+
+      {/* Modals */}
+      {showCreateModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
+          <div className="bg-neutral-900 rounded-2xl shadow-2xl w-full max-w-sm p-6 border border-neutral-800">
+            <h3 className="text-lg font-bold mb-4">New Room</h3>
+            <form onSubmit={createRoom} className="space-y-4">
+              <input autoFocus value={newRoomName} onChange={(e) => setNewRoomName(e.target.value)} placeholder="Channel name..." className="w-full px-4 py-3 rounded-xl bg-neutral-800 border border-neutral-700 text-white outline-none focus:ring-2 focus:ring-indigo-500" required />
+              <div className="flex gap-2 pt-2">
+                <button type="button" onClick={() => setShowCreateModal(false)} className="flex-1 py-3 rounded-xl bg-neutral-800 text-neutral-400 font-semibold hover:bg-neutral-700 transition-colors">Cancel</button>
+                <button type="submit" className="flex-1 py-3 rounded-xl bg-indigo-600 text-white font-semibold hover:bg-indigo-700 transition-colors">Create</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {showJoinModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
+          <div className="bg-neutral-900 rounded-2xl shadow-2xl w-full max-w-sm p-6 border border-neutral-800 text-center">
+            <h3 className="text-lg font-bold mb-4">Enter Room Code</h3>
+            <form onSubmit={handleJoinByCode} className="space-y-4 text-left">
+              <div className="space-y-2">
+                <input 
+                  autoFocus 
+                  value={joinCode} 
+                  onChange={(e) => setJoinCode(e.target.value.toUpperCase())} 
+                  placeholder="CODE12" 
+                  maxLength={6} 
+                  className="w-full px-4 py-4 rounded-xl bg-neutral-800 border border-neutral-700 font-mono text-center text-2xl tracking-[0.5em] text-indigo-400 outline-none focus:ring-2 focus:ring-indigo-500" 
+                  required 
+                />
+                {error && <p className="text-xs text-red-400 text-center font-medium">{error}</p>}
+              </div>
+              <div className="flex gap-2 pt-2">
+                <button type="button" onClick={() => { setShowJoinModal(false); setError(''); }} className="flex-1 py-3 rounded-xl bg-neutral-800 text-neutral-400 font-semibold hover:bg-neutral-700 transition-colors">Cancel</button>
+                <button type="submit" className="flex-1 py-3 rounded-xl bg-indigo-600 text-white font-semibold hover:bg-indigo-700 transition-colors">Join</button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
